@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+		<title>EvoSlide</title>
+		<link rel="stylesheet" href="style.css" />
+	</head>
+	<body onload="init()">
+		<div id="species-container">
+			<label for="species-select">Species</label>
+			<select id="species-select"></select>
+		</div>
+		<div id="ancestor-name"></div>
+		<div id="loading-indicator">Loading images...</div>
+		<canvas id="canvas"></canvas>
+		<div id="slider-container">
+			<div id="year-label">100 years ago</div>
+			<input
+				type="range"
+				id="slider"
+				min="0"
+				max="1000"
+				value="1000"
+				step="1"
+			/>
+			<div id="slider-labels">
+				<span>1 billion</span>
+				<span>Years Before Present</span>
+				<span>10,000</span>
+			</div>
+		</div>
+		<script src="data.js"></script>
+		<script src="main.js"></script>
+	</body>
+</html>
