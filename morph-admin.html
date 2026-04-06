@@ -1,0 +1,545 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="UTF-8" />
+		<title>Morph Admin — Correspondence Point Editor</title>
+		<style>
+			* {
+				margin: 0;
+				padding: 0;
+				box-sizing: border-box;
+			}
+			body {
+				background: #1a1a2e;
+				color: #ccd;
+				font-family: 'Segoe UI', sans-serif;
+			}
+			h1 {
+				text-align: center;
+				padding: 12px;
+				font-size: 18px;
+				color: #99a;
+			}
+			#controls {
+				display: flex;
+				gap: 12px;
+				padding: 8px 20px;
+				align-items: center;
+				flex-wrap: wrap;
+			}
+			#controls label {
+				font-size: 13px;
+				color: #889;
+			}
+			#controls select,
+			#controls button,
+			#controls input[type='file'] {
+				background: #12121f;
+				color: #bbc;
+				border: 1px solid #2a2a3a;
+				padding: 6px 12px;
+				font-size: 13px;
+				border-radius: 4px;
+				cursor: pointer;
+			}
+			#controls button {
+				background: #2a3a5a;
+			}
+			#controls button:hover {
+				background: #3a4a6a;
+			}
+			#controls button.danger {
+				background: #5a2a2a;
+			}
+			#panels {
+				display: flex;
+				gap: 4px;
+				padding: 8px;
+				height: calc(100vh - 140px);
+			}
+			.panel {
+				flex: 1;
+				position: relative;
+				background: #111;
+				overflow: hidden;
+				border: 1px solid #333;
+				border-radius: 4px;
+			}
+			.panel canvas {
+				width: 100%;
+				height: 100%;
+				cursor: crosshair;
+			}
+			#info {
+				padding: 8px 20px;
+				font-size: 12px;
+				color: #667;
+				text-align: center;
+			}
+			#point-list {
+				padding: 4px 20px;
+				font-size: 11px;
+				color: #778;
+				max-height: 80px;
+				overflow-y: auto;
+			}
+			.status {
+				padding: 4px 20px;
+				font-size: 13px;
+				color: #8a8;
+			}
+		</style>
+	</head>
+	<body>
+		<h1>Morph Correspondence Point Editor</h1>
+		<div id="controls">
+			<label
+				>Pair:
+				<select id="pair-select"></select>
+			</label>
+			<button id="btn-undo">Undo Last Point</button>
+			<button id="btn-clear" class="danger">Clear All Points</button>
+			<button id="btn-export">Export JSON</button>
+			<button id="btn-import">Import JSON</button>
+			<input
+				type="file"
+				id="file-import"
+				accept=".json"
+				style="display: none"
+			/>
+			<label style="margin-left: auto">
+				<input type="checkbox" id="chk-preview" /> Preview morph
+			</label>
+			<input
+				type="range"
+				id="preview-slider"
+				min="0"
+				max="100"
+				value="50"
+				style="width: 120px"
+				disabled
+			/>
+		</div>
+		<div id="info">
+			Click matching points on left then right image. 4 corner points are added
+			automatically. Points are in normalised [0-1] coordinates.
+		</div>
+		<div id="panels">
+			<div class="panel"><canvas id="canvas-a"></canvas></div>
+			<div class="panel"><canvas id="canvas-b"></canvas></div>
+		</div>
+		<div class="status" id="status"></div>
+		<div id="point-list"></div>
+
+		<script src="data.js"></script>
+		<script>
+			const pairSelect = document.getElementById('pair-select');
+			const canvasA = document.getElementById('canvas-a');
+			const canvasB = document.getElementById('canvas-b');
+			const ctxA = canvasA.getContext('2d');
+			const ctxB = canvasB.getContext('2d');
+			const statusEl = document.getElementById('status');
+			const pointListEl = document.getElementById('point-list');
+			const chkPreview = document.getElementById('chk-preview');
+			const previewSlider = document.getElementById('preview-slider');
+
+			let imgA = null,
+				imgB = null;
+			// allMorphData[pairKey] = { imageA, imageB, points: [{ax,ay,bx,by},...] }
+			let allMorphData = {};
+			let currentPairKey = '';
+			let waitingForB = false; // true = next click should be on image B
+			let pendingA = null; // {x,y} normalised
+
+			// Build pairs from SPECIES_DATA
+			const species = Object.keys(SPECIES_DATA)[0];
+			const kfs = SPECIES_DATA[species].keyframes;
+			const pairs = [];
+			for (let i = 0; i < kfs.length - 1; i++) {
+				pairs.push({ a: kfs[i], b: kfs[i + 1] });
+			}
+			pairs.forEach((p, i) => {
+				const opt = document.createElement('option');
+				const key = p.a.imageUrl + '|' + p.b.imageUrl;
+				opt.value = key;
+				opt.textContent = `${p.a.name} → ${p.b.name}`;
+				pairSelect.appendChild(opt);
+			});
+
+			function getCurrentPoints() {
+				if (!allMorphData[currentPairKey]) {
+					allMorphData[currentPairKey] = { imageA: '', imageB: '', points: [] };
+				}
+				return allMorphData[currentPairKey].points;
+			}
+
+			function loadPair() {
+				const key = pairSelect.value;
+				currentPairKey = key;
+				const [urlA, urlB] = key.split('|');
+				waitingForB = false;
+				pendingA = null;
+
+				if (!allMorphData[key]) {
+					allMorphData[key] = { imageA: urlA, imageB: urlB, points: [] };
+				} else {
+					allMorphData[key].imageA = urlA;
+					allMorphData[key].imageB = urlB;
+				}
+
+				imgA = new Image();
+				imgA.onload = () => {
+					resizeCanvases();
+					draw();
+				};
+				imgA.src = urlA;
+
+				imgB = new Image();
+				imgB.onload = () => {
+					resizeCanvases();
+					draw();
+				};
+				imgB.src = urlB;
+			}
+
+			function resizeCanvases() {
+				for (const [c, panel] of [
+					[canvasA, canvasA.parentElement],
+					[canvasB, canvasB.parentElement],
+				]) {
+					c.width = panel.clientWidth;
+					c.height = panel.clientHeight;
+				}
+			}
+
+			function imgFit(img, cw, ch) {
+				const s = Math.min(cw / img.width, ch / img.height);
+				const w = img.width * s,
+					h = img.height * s;
+				return { x: (cw - w) / 2, y: (ch - h) / 2, w, h };
+			}
+
+			function normToCanvas(nx, ny, img, c) {
+				const f = imgFit(img, c.width, c.height);
+				return { x: f.x + nx * f.w, y: f.y + ny * f.h };
+			}
+
+			function canvasToNorm(cx, cy, img, c) {
+				const f = imgFit(img, c.width, c.height);
+				return { x: (cx - f.x) / f.w, y: (cy - f.y) / f.h };
+			}
+
+			function draw() {
+				drawPanel(ctxA, canvasA, imgA, 'a');
+				drawPanel(ctxB, canvasB, imgB, 'b');
+				updatePointList();
+				updateStatus();
+			}
+
+			function drawPanel(ctx, c, img, side) {
+				ctx.clearRect(0, 0, c.width, c.height);
+				if (!img || !img.complete) return;
+				const f = imgFit(img, c.width, c.height);
+				ctx.drawImage(img, f.x, f.y, f.w, f.h);
+
+				const pts = getCurrentPoints();
+				// Draw placed points
+				pts.forEach((p, i) => {
+					const nx = side === 'a' ? p.ax : p.bx;
+					const ny = side === 'a' ? p.ay : p.by;
+					const pos = normToCanvas(nx, ny, img, c);
+					ctx.beginPath();
+					ctx.arc(pos.x, pos.y, 5, 0, Math.PI * 2);
+					ctx.fillStyle = 'rgba(0,255,100,0.8)';
+					ctx.fill();
+					ctx.strokeStyle = '#000';
+					ctx.lineWidth = 1;
+					ctx.stroke();
+					ctx.fillStyle = '#fff';
+					ctx.font = '10px sans-serif';
+					ctx.textAlign = 'center';
+					ctx.fillText(String(i + 1), pos.x, pos.y - 8);
+				});
+
+				// Draw pending point on A
+				if (side === 'a' && pendingA) {
+					const pos = normToCanvas(pendingA.x, pendingA.y, img, c);
+					ctx.beginPath();
+					ctx.arc(pos.x, pos.y, 6, 0, Math.PI * 2);
+					ctx.fillStyle = 'rgba(255,200,0,0.8)';
+					ctx.fill();
+					ctx.strokeStyle = '#000';
+					ctx.stroke();
+				}
+
+				// Draw triangulation preview
+				if (pts.length >= 1) {
+					const allPts = getFullPointSet(pts, side);
+					const tris = delaunay(allPts);
+					ctx.strokeStyle = 'rgba(100,200,255,0.25)';
+					ctx.lineWidth = 0.5;
+					tris.forEach(([i0, i1, i2]) => {
+						const p0 = normToCanvas(allPts[i0][0], allPts[i0][1], img, c);
+						const p1 = normToCanvas(allPts[i1][0], allPts[i1][1], img, c);
+						const p2 = normToCanvas(allPts[i2][0], allPts[i2][1], img, c);
+						ctx.beginPath();
+						ctx.moveTo(p0.x, p0.y);
+						ctx.lineTo(p1.x, p1.y);
+						ctx.lineTo(p2.x, p2.y);
+						ctx.closePath();
+						ctx.stroke();
+					});
+				}
+			}
+
+			function getFullPointSet(pts, side) {
+				// Corner points + user points. All normalised [0,1].
+				const corners = [
+					[0, 0],
+					[1, 0],
+					[0, 1],
+					[1, 1],
+					[0.5, 0],
+					[0.5, 1],
+					[0, 0.5],
+					[1, 0.5],
+				];
+				const userPts = pts.map((p) =>
+					side === 'a' ? [p.ax, p.ay] : [p.bx, p.by],
+				);
+				return corners.concat(userPts);
+			}
+
+			function updateStatus() {
+				const pts = getCurrentPoints();
+				if (waitingForB) {
+					statusEl.textContent = `Click corresponding point on RIGHT image. (${pts.length} pairs placed)`;
+				} else {
+					statusEl.textContent = `Click a feature on LEFT image. (${pts.length} pairs placed)`;
+				}
+			}
+
+			function updatePointList() {
+				const pts = getCurrentPoints();
+				if (pts.length === 0) {
+					pointListEl.textContent = '';
+					return;
+				}
+				pointListEl.textContent = pts
+					.map(
+						(p, i) =>
+							`#${i + 1}: A(${p.ax.toFixed(3)},${p.ay.toFixed(3)}) → B(${p.bx.toFixed(3)},${p.by.toFixed(3)})`,
+					)
+					.join('  |  ');
+			}
+
+			canvasA.addEventListener('click', (e) => {
+				if (!imgA) return;
+				if (waitingForB) return; // must click B
+				const rect = canvasA.getBoundingClientRect();
+				const cx = e.clientX - rect.left,
+					cy = e.clientY - rect.top;
+				const n = canvasToNorm(cx, cy, imgA, canvasA);
+				if (n.x < -0.05 || n.x > 1.05 || n.y < -0.05 || n.y > 1.05) return;
+				pendingA = {
+					x: Math.max(0, Math.min(1, n.x)),
+					y: Math.max(0, Math.min(1, n.y)),
+				};
+				waitingForB = true;
+				draw();
+			});
+
+			canvasB.addEventListener('click', (e) => {
+				if (!imgB) return;
+				if (!waitingForB) return; // must click A first
+				const rect = canvasB.getBoundingClientRect();
+				const cx = e.clientX - rect.left,
+					cy = e.clientY - rect.top;
+				const n = canvasToNorm(cx, cy, imgB, canvasB);
+				if (n.x < -0.05 || n.x > 1.05 || n.y < -0.05 || n.y > 1.05) return;
+				const bx = Math.max(0, Math.min(1, n.x));
+				const by = Math.max(0, Math.min(1, n.y));
+				getCurrentPoints().push({ ax: pendingA.x, ay: pendingA.y, bx, by });
+				pendingA = null;
+				waitingForB = false;
+				draw();
+			});
+
+			document.getElementById('btn-undo').addEventListener('click', () => {
+				if (waitingForB) {
+					pendingA = null;
+					waitingForB = false;
+					draw();
+					return;
+				}
+				const pts = getCurrentPoints();
+				if (pts.length > 0) pts.pop();
+				draw();
+			});
+
+			document.getElementById('btn-clear').addEventListener('click', () => {
+				if (!confirm('Clear all points for this pair?')) return;
+				allMorphData[currentPairKey].points = [];
+				pendingA = null;
+				waitingForB = false;
+				draw();
+			});
+
+			document.getElementById('btn-export').addEventListener('click', () => {
+				// Build export object
+				const out = {};
+				for (const [key, data] of Object.entries(allMorphData)) {
+					if (data.points.length === 0) continue;
+					out[key] = {
+						imageA: data.imageA,
+						imageB: data.imageB,
+						points: data.points,
+					};
+				}
+				const json = JSON.stringify(out, null, '\t');
+				// Also produce the JS file content
+				const js = 'const MORPH_POINTS = ' + json + ';\n';
+				const blob = new Blob([js], { type: 'application/javascript' });
+				const a = document.createElement('a');
+				a.href = URL.createObjectURL(blob);
+				a.download = 'morph-points.js';
+				a.click();
+				URL.revokeObjectURL(a.href);
+				statusEl.textContent = 'Exported morph-points.js!';
+			});
+
+			document.getElementById('btn-import').addEventListener('click', () => {
+				document.getElementById('file-import').click();
+			});
+			document.getElementById('file-import').addEventListener('change', (e) => {
+				const file = e.target.files[0];
+				if (!file) return;
+				const reader = new FileReader();
+				reader.onload = (ev) => {
+					try {
+						let text = ev.target.result.trim();
+						// Strip "const MORPH_POINTS = " prefix if present
+						if (text.startsWith('const ')) {
+							text = text
+								.replace(/^const\s+\w+\s*=\s*/, '')
+								.replace(/;\s*$/, '');
+						}
+						const data = JSON.parse(text);
+						allMorphData = { ...allMorphData, ...data };
+						loadPair(); // reload current
+						statusEl.textContent = 'Imported!';
+					} catch (err) {
+						alert('Invalid JSON: ' + err.message);
+					}
+				};
+				reader.readAsText(file);
+			});
+
+			chkPreview.addEventListener('change', () => {
+				previewSlider.disabled = !chkPreview.checked;
+				draw();
+			});
+			previewSlider.addEventListener('input', draw);
+
+			pairSelect.addEventListener('change', loadPair);
+			window.addEventListener('resize', () => {
+				resizeCanvases();
+				draw();
+			});
+
+			// --- Delaunay triangulation (Bowyer-Watson) ---
+			function delaunay(points) {
+				// points: [[x,y], ...] normalised
+				// Returns array of [i0, i1, i2] index triples
+				const n = points.length;
+				if (n < 3) return [];
+
+				const coords = points.map((p) => ({ x: p[0], y: p[1] }));
+
+				// Super-triangle
+				const st0 = { x: -10, y: -10 };
+				const st1 = { x: 10, y: -10 };
+				const st2 = { x: 0, y: 10 };
+				coords.push(st0, st1, st2);
+				const si0 = n,
+					si1 = n + 1,
+					si2 = n + 2;
+
+				let triangles = [{ a: si0, b: si1, c: si2 }];
+
+				for (let i = 0; i < n; i++) {
+					const px = coords[i].x,
+						py = coords[i].y;
+					const bad = [];
+					const good = [];
+
+					for (const tri of triangles) {
+						if (inCircumcircle(coords, tri, px, py)) {
+							bad.push(tri);
+						} else {
+							good.push(tri);
+						}
+					}
+
+					// Find boundary polygon
+					const edges = [];
+					for (const tri of bad) {
+						const te = [
+							[tri.a, tri.b],
+							[tri.b, tri.c],
+							[tri.c, tri.a],
+						];
+						for (const [ea, eb] of te) {
+							const shared = bad.some(
+								(other) => other !== tri && hasEdge(other, ea, eb),
+							);
+							if (!shared) edges.push([ea, eb]);
+						}
+					}
+
+					triangles = good;
+					for (const [ea, eb] of edges) {
+						triangles.push({ a: i, b: ea, c: eb });
+					}
+				}
+
+				// Remove triangles using super-triangle vertices
+				return triangles
+					.filter((t) => t.a < n && t.b < n && t.c < n)
+					.map((t) => [t.a, t.b, t.c]);
+			}
+
+			function hasEdge(tri, a, b) {
+				const v = [tri.a, tri.b, tri.c];
+				return v.includes(a) && v.includes(b);
+			}
+
+			function inCircumcircle(coords, tri, px, py) {
+				const ax = coords[tri.a].x,
+					ay = coords[tri.a].y;
+				const bx = coords[tri.b].x,
+					by = coords[tri.b].y;
+				const cx = coords[tri.c].x,
+					cy = coords[tri.c].y;
+
+				const d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+				if (Math.abs(d) < 1e-12) return false;
+				const ux =
+					((ax * ax + ay * ay) * (by - cy) +
+						(bx * bx + by * by) * (cy - ay) +
+						(cx * cx + cy * cy) * (ay - by)) /
+					d;
+				const uy =
+					((ax * ax + ay * ay) * (cx - bx) +
+						(bx * bx + by * by) * (ax - cx) +
+						(cx * cx + cy * cy) * (bx - ax)) /
+					d;
+				const r2 = (ax - ux) * (ax - ux) + (ay - uy) * (ay - uy);
+				const dist2 = (px - ux) * (px - ux) + (py - uy) * (py - uy);
+				return dist2 < r2;
+			}
+
+			loadPair();
+		</script>
+	</body>
+</html>
