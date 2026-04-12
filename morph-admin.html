@@ -104,7 +104,7 @@
 			<input
 				type="file"
 				id="file-import"
-				accept=".json"
+				accept=".json,.js"
 				style="display: none"
 			/>
 			<label style="margin-left: auto">
@@ -418,18 +418,17 @@
 				reader.onload = (ev) => {
 					try {
 						let text = ev.target.result.trim();
-						// Strip "const MORPH_POINTS = " prefix if present
-						if (text.startsWith('const ')) {
-							text = text
-								.replace(/^const\s+\w+\s*=\s*/, '')
-								.replace(/;\s*$/, '');
-						}
-						const data = JSON.parse(text);
+						let data;
+						// Strip variable assignment if present, then eval
+						text = text
+							.replace(/^(const|let|var)\s+\w+\s*=\s*/, '')
+							.replace(/;\s*$/, '');
+						data = eval('(' + text + ')');
 						allMorphData = { ...allMorphData, ...data };
 						loadPair(); // reload current
 						statusEl.textContent = 'Imported!';
 					} catch (err) {
-						alert('Invalid JSON: ' + err.message);
+						alert('Import error: ' + err.message);
 					}
 				};
 				reader.readAsText(file);

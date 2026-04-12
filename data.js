@@ -22,6 +22,11 @@ const SPECIES_DATA = {
 				imageUrl: 'img/04-dimetrodon.png',
 			},
 			{
+				yearsAgo: 2.4e8,
+				name: 'Cynodont',
+				imageUrl: 'img/cynodont.png',
+			},
+			{
 				yearsAgo: 2e8,
 				name: 'Morganucodon',
 				imageUrl: 'img/05-morganucodon.png',
